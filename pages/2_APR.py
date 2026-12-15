@@ -325,9 +325,9 @@ def sanitizar_historico_revisao(df: pd.DataFrame, data_fallback: datetime.date, 
 
 def sincronizar_estado_apr(doc: dict | None) -> None:
     """Carrega os campos de uma APR salva ou limpa o formulário para uma nova APR."""
-    # Limpa controles específicos anteriores da sessão
     for k in [key for key in st.session_state.keys() if str(key).startswith("obs_")]:
         del st.session_state[k]
+    st.session_state.pop("apr_pdf_pronto", None)
 
     if doc is None:
         hoje = datetime.date.today()
@@ -446,6 +446,10 @@ docs_salvos = load_apr_documentos()
 docs_por_id = {int(d["id"]): d for d in docs_salvos if d.get("id") is not None}
 opcoes_menu_apr = [None] + list(docs_por_id.keys())
 
+# Aplica seleção pendente ANTES de instanciar o widget selectbox
+if "apr_pending_select_id" in st.session_state:
+    st.session_state["apr_selector_menu"] = st.session_state.pop("apr_pending_select_id")
+
 if "apr_selector_menu" not in st.session_state or st.session_state["apr_selector_menu"] not in opcoes_menu_apr:
     st.session_state["apr_selector_menu"] = None
 
@@ -537,8 +541,9 @@ if apr_selecionada_id is not None:
                 try:
                     supabase_del.table("apr_documentos").delete().eq("id", apr_selecionada_id).execute()
                     load_apr_documentos.clear()
-                    st.session_state["apr_selector_menu"] = None
+                    st.session_state["apr_pending_select_id"] = None
                     st.session_state["apr_doc_carregado_id"] = "__DELETED__"
+                    st.session_state.pop("apr_pdf_pronto", None)
                     st.rerun()
                 except Exception:
                     st.error("Não foi possível excluir a APR. Verifique as permissões no Supabase.")
@@ -700,6 +705,11 @@ if os_num and local and colaborador and selecao_sensores:
     st.divider()
     st.subheader("Finalizar Documentação")
 
+    if "apr_flash_success" in st.session_state:
+        st.success(st.session_state.pop("apr_flash_success"))
+    if "apr_flash_toast" in st.session_state:
+        st.toast(st.session_state.pop("apr_flash_toast"))
+
     col_acao1, col_acao2 = st.columns(2)
     with col_acao1:
         salvar_clicado = st.button(
@@ -727,10 +737,14 @@ if os_num and local and colaborador and selecao_sensores:
             usuario_logado_str,
         )
         if ok:
+            st.session_state.pop("apr_pdf_pronto", None)
             if doc_salvo_id is not None and apr_selecionada_id is None:
-                st.session_state["apr_selector_menu"] = doc_salvo_id
+                st.session_state["apr_pending_select_id"] = doc_salvo_id
                 st.session_state["apr_doc_carregado_id"] = doc_salvo_id
-            st.success(msg)
+                st.session_state["apr_flash_success"] = msg
+                st.rerun()
+            else:
+                st.success(msg)
         else:
             st.error(msg)
 
@@ -746,13 +760,6 @@ if os_num and local and colaborador and selecao_sensores:
                 historico_limpo,
                 usuario_logado_str,
             )
-            if ok:
-                if doc_salvo_id is not None and apr_selecionada_id is None:
-                    st.session_state["apr_selector_menu"] = doc_salvo_id
-                    st.session_state["apr_doc_carregado_id"] = doc_salvo_id
-                st.toast(msg)
-            else:
-                st.warning(f"PDF gerado apenas localmente: {msg}")
 
             try:
                 riscos_para_pdf = copy.deepcopy(riscos_filtrados)
@@ -774,16 +781,33 @@ if os_num and local and colaborador and selecao_sensores:
                     historico_limpo,
                 )
                 nome_arquivo_pdf = f"APR_4SAS_OS_{os_num.strip()}_Rev{rev_vigente}.pdf".replace(" ", "_")
-                st.download_button(
-                    label="📥 Baixar PDF Finalizado",
-                    data=pdf_bytes,
-                    file_name=nome_arquivo_pdf,
-                    mime="application/pdf",
-                    type="primary",
-                    use_container_width=True,
-                )
+                st.session_state["apr_pdf_pronto"] = {
+                    "bytes": pdf_bytes,
+                    "filename": nome_arquivo_pdf,
+                }
+
+                if ok:
+                    if doc_salvo_id is not None and apr_selecionada_id is None:
+                        st.session_state["apr_pending_select_id"] = doc_salvo_id
+                        st.session_state["apr_doc_carregado_id"] = doc_salvo_id
+                        st.session_state["apr_flash_toast"] = msg
+                        st.rerun()
+                    else:
+                        st.toast(msg)
+                else:
+                    st.warning(f"PDF gerado apenas localmente: {msg}")
             except Exception:
                 st.error("Falha ao gerar o arquivo PDF da APR. Verifique os dados preenchidos e tente novamente.")
+
+    if "apr_pdf_pronto" in st.session_state:
+        st.download_button(
+            label="📥 Baixar PDF Finalizado",
+            data=st.session_state["apr_pdf_pronto"]["bytes"],
+            file_name=st.session_state["apr_pdf_pronto"]["filename"],
+            mime="application/pdf",
+            type="primary",
+            use_container_width=True,
+        )
 else:
     st.info(
         "👈 Selecione uma APR salva no topo da barra lateral ou preencha Colaborador, Data, OS, Local e Sensores para criar uma nova."
